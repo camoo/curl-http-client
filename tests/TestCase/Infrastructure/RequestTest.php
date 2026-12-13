@@ -15,6 +15,7 @@ use Camoo\Http\Curl\Domain\Header\HeaderResponseInterface;
 use Camoo\Http\Curl\Domain\Request\RequestInterface;
 use Camoo\Http\Curl\Infrastructure\Request;
 use Camoo\Http\Curl\Test\Fixture\CustomHeaderResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UriInterface;
@@ -615,16 +616,14 @@ class RequestTest extends TestCase
         $this->assertSame('0', $optionsSet[CURLOPT_POSTFIELDS]);
     }
 
-    /**
-     * @dataProvider disallowedSchemeProvider
-     */
+    #[DataProvider('disallowedSchemeProvider')]
     public function testRejectsDisallowedUriSchemes(string $uri): void
     {
         $this->expectException(InvalidArgumentException::class);
         new Request(Configuration::create(), $uri, [], [], 'GET');
     }
 
-    public function disallowedSchemeProvider(): array
+    public static function disallowedSchemeProvider(): array
     {
         return [
             'file' => ['file:///etc/passwd'],
