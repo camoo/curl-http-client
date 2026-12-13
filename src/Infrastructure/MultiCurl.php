@@ -185,10 +185,10 @@ final class MultiCurl implements MultiCurlInterface
                 }
 
                 if ($errorNumber !== 0 || !is_array($status) || !isset($status['http_code'])) {
-                    throw new ClientException($error !== '' ? $error : 'cURL request failed.');
+                    throw new ClientException($error !== '' ? $error : 'cURL request failed.', $errorNumber);
                 }
 
-                $headerSize = is_array($status) && isset($status['header_size']) ? $status['header_size'] : 0;
+                $headerSize = max(0, (int)($status['header_size'] ?? 0));
                 $responseStr = $responseStr === false ? '' : $responseStr;
                 $headers = substr($responseStr, 0, $headerSize);
                 $headerResponse = new HeaderResponse($headers);

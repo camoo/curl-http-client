@@ -291,13 +291,12 @@ class Uri implements UriInterface, JsonSerializable
     {
         // If IPv6
         $prefix = '';
-        if (preg_match('%^(.*://\[[0-9:a-f]+\])(.*?)$%', $url, $matches)) {
+        if (preg_match('%^(.*://\[[0-9:a-f]+\])(.*?)$%i', $url, $matches)) {
             /** @var array{0:string, 1:string, 2:string} $matches */
             $prefix = $matches[1];
             $url = $matches[2];
         }
 
-        /** @var string $encodedUrl */
         $encodedUrl = preg_replace_callback(
             '%[^:/@?&=#]+%usD',
             static function ($matches) {
@@ -305,6 +304,10 @@ class Uri implements UriInterface, JsonSerializable
             },
             $url
         );
+
+        if ($encodedUrl === null) {
+            return false;
+        }
 
         $result = parse_url($prefix . $encodedUrl);
 
@@ -352,7 +355,12 @@ class Uri implements UriInterface, JsonSerializable
 
     private function filterScheme(string $scheme): string
     {
-        return strtr($scheme, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
+        $filtered = strtr($scheme, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
+        if ($filtered !== '' && preg_match('/^[a-z][a-z0-9+\-.]*$/', $filtered) !== 1) {
+            throw new InvalidArgumentException(sprintf('Invalid URI scheme "%s".', $scheme));
+        }
+
+        return $filtered;
     }
 
     private function filterUserInfoComponent(string $component): string
@@ -366,6 +374,10 @@ class Uri implements UriInterface, JsonSerializable
 
     private function filterHost(string $host): string
     {
+        if (preg_match('/[\s\x00-\x1F\x7F]/', $host) === 1) {
+            throw new InvalidArgumentException('Invalid URI host provided.');
+        }
+
         return strtr($host, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
     }
 

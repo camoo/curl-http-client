@@ -26,7 +26,7 @@ class HeaderResponse implements HeaderResponseInterface
         $this->headerCollection = $this->headerCollection ?? Headers::default();
         $this->parser = new HttpResponseParser($this->headerCollection);
         if ($this->header !== '') {
-            $this->parser->parse($this->header);
+            $this->parser->parse($this->extractFinalHeaderBlock($this->header));
             if (method_exists($this->parser, 'getHttpFieldCollection')) {
                 $this->headerCollection = $this->parser->getHttpFieldCollection();
             }
@@ -224,6 +224,20 @@ class HeaderResponse implements HeaderResponseInterface
         }
 
         return $keys;
+    }
+
+    private function extractFinalHeaderBlock(string $rawHeader): string
+    {
+        $blocks = preg_split('/\r?\n\r?\n/', trim($rawHeader)) ?: [];
+        $finalBlock = null;
+        foreach ($blocks as $block) {
+            $trimmed = trim($block);
+            if ($trimmed !== '' && preg_match('/^HTTP\/\d/i', $trimmed) === 1) {
+                $finalBlock = $trimmed;
+            }
+        }
+
+        return $finalBlock ?? $rawHeader;
     }
 
     private function normalizeParsedFieldValues(): void

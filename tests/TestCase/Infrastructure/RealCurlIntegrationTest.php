@@ -119,6 +119,7 @@ class RealCurlIntegrationTest extends TestCase
         $response = $client->get(self::$baseUrl . '/redirect');
         $this->assertSame(200, $response->getStatusCode());
         $this->assertSame(['redirected' => true], $response->getJson());
+        $this->assertFalse($response->hasHeader('Location'));
     }
 
     public function testRealAuthentication(): void

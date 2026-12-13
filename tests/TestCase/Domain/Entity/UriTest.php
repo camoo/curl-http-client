@@ -203,4 +203,24 @@ class UriTest extends TestCase
         $newUri = $uri->withUserInfo('user', 'pass');
         $this->assertSame($uri, $newUri);
     }
+
+    public function testRejectsInvalidScheme(): void
+    {
+        $this->expectException(\Camoo\Http\Curl\Domain\Exception\InvalidArgumentException::class);
+        (new Uri('https://example.com'))->withScheme("https\r\n");
+    }
+
+    public function testRejectsCrlfInHost(): void
+    {
+        $this->expectException(\Camoo\Http\Curl\Domain\Exception\InvalidArgumentException::class);
+        (new Uri('https://example.com'))->withHost("example.com\r\nX-Evil: 1");
+    }
+
+    public function testParsesUppercaseIpv6Host(): void
+    {
+        $uri = new Uri('http://[2001:DB8::1]:8080/path');
+        $this->assertSame('[2001:db8::1]', $uri->getHost());
+        $this->assertSame(8080, $uri->getPort());
+        $this->assertSame('/path', $uri->getPath());
+    }
 }

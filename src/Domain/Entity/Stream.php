@@ -242,7 +242,13 @@ final class Stream implements StreamInterface
             return;
         }
         $body = $this->stream;
-        $this->stream = fopen('php://memory', $accessMode);
+        $resource = @fopen('php://memory', $accessMode);
+        if (!is_resource($resource)) {
+            throw new StreamInvalidArgumentException(
+                sprintf('Invalid stream access mode provided: "%s".', $accessMode)
+            );
+        }
+        $this->stream = $resource;
         fwrite($this->stream, $body);
         rewind($this->stream);
     }

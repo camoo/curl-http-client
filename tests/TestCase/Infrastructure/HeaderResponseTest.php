@@ -104,4 +104,27 @@ class HeaderResponseTest extends TestCase
         $this->assertSame('', $headerResponse->getMessage());
         $this->assertSame('application/json', $headerResponse->getContentType());
     }
+
+    public function testMultiBlockRedirectHeadersOnlyExposeFinalResponse(): void
+    {
+        $raw = "HTTP/1.1 302 Found\r\nLocation: /destination\r\nSet-Cookie: leaked=1\r\n\r\n"
+            . "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+        $headerResponse = new HeaderResponse($raw);
+
+        $this->assertSame('200', $headerResponse->getCode());
+        $this->assertSame('OK', $headerResponse->getMessage());
+        $this->assertSame('application/json', $headerResponse->getContentType());
+        $this->assertFalse($headerResponse->exists('Location'));
+        $this->assertFalse($headerResponse->exists('Set-Cookie'));
+    }
+
+    public function testContinueHeaderBlockIgnoredInFavorOfFinalResponse(): void
+    {
+        $raw = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Type: text/plain\r\n\r\n";
+        $headerResponse = new HeaderResponse($raw);
+
+        $this->assertSame('201', $headerResponse->getCode());
+        $this->assertSame('Created', $headerResponse->getMessage());
+        $this->assertSame('text/plain', $headerResponse->getContentType());
+    }
 }

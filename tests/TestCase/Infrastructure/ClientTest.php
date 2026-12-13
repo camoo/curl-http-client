@@ -134,7 +134,12 @@ class ClientTest extends TestCase
 
         $request = $this->createMock(PsrRequestInterface::class);
         $request->method('getUri')->willReturn(new Uri('https://example.com/resource'));
-        $request->method('getHeaders')->willReturn(['Content-Type' => ['application/json']]);
+        $request->method('getHeaders')->willReturn([
+            'Content-Type' => ['application/json'],
+            'User-Agent' => ['ForeignPsr7Client/1.0'],
+            'type' => ['custom-header-value'],
+            'auth' => ['custom-auth-header'],
+        ]);
         $request->method('getMethod')->willReturn('POST');
         $request->method('getBody')->willReturn(new \Camoo\Http\Curl\Domain\Entity\Stream('{"name":"camoo"}'));
 

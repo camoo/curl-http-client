@@ -15,12 +15,15 @@ use Camoo\Http\Curl\Domain\Request\RequestInterface;
 use Camoo\Http\Curl\Domain\Trait\MessageTrait;
 use Camoo\Http\Curl\Infrastructure\Exception\ClientException;
 use Camoo\Http\Curl\Infrastructure\Query\CurlRequestQuery;
+use JsonException;
 use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UriInterface;
 
 class Request implements RequestInterface
 {
-    use MessageTrait;
+    use MessageTrait {
+        MessageTrait::__clone as private cloneMessage;
+    }
 
     private const GET = 'GET';
 
@@ -32,9 +35,14 @@ class Request implements RequestInterface
 
     private const HEAD = 'HEAD';
 
+    private const ALLOWED_SCHEMES = ['http', 'https'];
+
     private ?string $requestTarget = null;
 
     private bool $hasExplicitBody = false;
+
+    /** @var resource|null */
+    private mixed $debugStreamHandle = null;
 
     public function __construct(
         private Configuration $config,
@@ -60,6 +68,17 @@ class Request implements RequestInterface
         }
     }
 
+    public function __clone()
+    {
+        $this->cloneMessage();
+        $this->debugStreamHandle = null;
+    }
+
+    public function __destruct()
+    {
+        $this->closeDebugStreamHandle();
+    }
+
     public function getRequestTarget(): string
     {
         if ($this->requestTarget !== null) {
@@ -79,9 +98,9 @@ class Request implements RequestInterface
 
     public function withRequestTarget(string $requestTarget): self
     {
-        if (preg_match('#\s#', $requestTarget)) {
+        if (preg_match('/[\s\x00-\x1F\x7F]/', $requestTarget) === 1) {
             throw new InvalidArgumentException(
-                'Invalid request target provided; cannot contain whitespace'
+                'Invalid request target provided; cannot contain whitespace or control characters'
             );
         }
 
@@ -112,6 +131,8 @@ class Request implements RequestInterface
 
     public function withUri(UriInterface $uri, bool $preserveHost = false): self
     {
+        $this->validateUriScheme($uri, true);
+
         if ((string)$uri === (string)$this->uri) {
             return $this;
         }
@@ -175,6 +196,8 @@ class Request implements RequestInterface
             $this->uri = new Uri($this->uri);
         }
 
+        $this->validateUriScheme($this->uri, true);
+
         if (!empty($this->data) && $this->method === self::GET) {
             $dataQuery = http_build_query($this->data);
             $existingQuery = $this->uri->getQuery();
@@ -185,17 +208,19 @@ class Request implements RequestInterface
 
     private function setRequest(): void
     {
+        $uri = $this->uri instanceof UriInterface ? $this->uri : new Uri($this->uri);
+        $this->validateUriScheme($uri, false);
+
         $headers = $this->headers;
-        $userAgent = $this->getUserAgent($headers);
-        unset($headers['user-agent'], $headers['User-Agent']);
+        $userAgent = $this->extractUserAgent($headers);
 
         $auth = null;
-        if (array_key_exists('auth', $headers)) {
+        if (array_key_exists('auth', $headers) && $this->isAuthOption($headers['auth'])) {
             $auth = $headers['auth'];
             unset($headers['auth']);
         }
 
-        if (isset($headers['type'])) {
+        if (isset($headers['type']) && is_string($headers['type'])) {
             $newHeaders = $this->mapTypeHeader($headers['type']);
             unset($headers['type']);
             $headers = array_merge($headers, $newHeaders);
@@ -226,14 +251,19 @@ class Request implements RequestInterface
         if (!empty($headers)) {
             $curlHeaders = [];
             foreach ($headers as $key => $val) {
+                $headerName = trim((string)$key);
+                $this->assertValidHeaderName($headerName);
                 foreach ((array)$val as $v) {
-                    $curlHeaders[] = trim((string)$key) . ': ' . trim((string)$v);
+                    $headerValue = trim((string)$v);
+                    $this->assertValidControlFreeValue($headerValue, sprintf('Header "%s"', $headerName));
+                    $curlHeaders[] = $headerName . ': ' . $headerValue;
                 }
             }
             $this->curlQuery->setOption(CURLOPT_HTTPHEADER, $curlHeaders);
         }
 
-        $this->applyCurlHttps($url);
+        $this->applyCurlProtocols();
+        $this->applyCurlHttps();
         $this->curlQuery->setOption(CURLOPT_RETURNTRANSFER, 1);
         $this->curlQuery->setOption(CURLOPT_FOLLOWLOCATION, $this->config->getFollowRedirects());
         $this->curlQuery->setOption(CURLOPT_MAXREDIRS, $this->config->getMaxRedirects());
@@ -252,8 +282,8 @@ class Request implements RequestInterface
         if (empty($auth)) {
             return;
         }
-        $type = $auth['type'] ?? '';
-        if (empty($type)) {
+        $type = (string)($auth['type'] ?? '');
+        if ($type === '') {
             $this->curlQuery->setOption(CURLOPT_HTTPAUTH, CURLAUTH_NONE);
         }
         $type = strtolower($type);
@@ -263,8 +293,13 @@ class Request implements RequestInterface
         if ($type === 'digest') {
             $this->curlQuery->setOption(CURLOPT_HTTPAUTH, CURLAUTH_DIGEST);
         }
-        $username = $auth['username'] ?? '';
-        $password = $auth['password'] ?? '';
+        $username = (string)($auth['username'] ?? '');
+        $password = (string)($auth['password'] ?? '');
+        $this->assertValidControlFreeValue($username, 'Auth username');
+        $this->assertValidControlFreeValue($password, 'Auth password');
+        if (str_contains($username, ':')) {
+            throw new InvalidArgumentException('Auth username must not contain a colon.');
+        }
         $this->curlQuery->setOption(CURLOPT_USERPWD, $username . ':' . $password);
     }
 
@@ -284,7 +319,15 @@ class Request implements RequestInterface
         $postData = $data;
 
         if ($isJson && !is_string($data)) {
-            $postData = json_encode($data);
+            try {
+                $postData = json_encode($data, JSON_THROW_ON_ERROR);
+            } catch (JsonException $exception) {
+                throw new ClientException(
+                    'Unable to encode JSON request payload: ' . $exception->getMessage(),
+                    0,
+                    $exception
+                );
+            }
         }
         if ($hasBody) {
             $postData = $bodyContent;
@@ -292,35 +335,59 @@ class Request implements RequestInterface
 
         $hasPayload = $hasBody
             || (is_string($postData) && $postData !== '')
-            || (is_array($postData) && !empty($postData))
-            || ($postData !== null && $postData !== '' && $postData !== []);
+            || (is_array($postData) && !empty($postData));
 
         if ($hasPayload) {
             $this->curlQuery->setOption(CURLOPT_POSTFIELDS, $postData);
         }
     }
 
-    private function applyCurlHttps(string $url): void
+    private function applyCurlProtocols(): void
     {
-        if (stripos($url, 'https://') === false) {
-            return;
+        if (defined('CURLOPT_PROTOCOLS_STR')) {
+            $this->curlQuery->setOption((int)constant('CURLOPT_PROTOCOLS_STR'), 'http,https');
+        } elseif (defined('CURLOPT_PROTOCOLS')) {
+            $this->curlQuery->setOption(CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
         }
 
-        $this->curlQuery->setOption(CURLOPT_SSL_VERIFYPEER, 1);
+        if (defined('CURLOPT_REDIR_PROTOCOLS_STR')) {
+            $this->curlQuery->setOption((int)constant('CURLOPT_REDIR_PROTOCOLS_STR'), 'http,https');
+        } elseif (defined('CURLOPT_REDIR_PROTOCOLS')) {
+            $this->curlQuery->setOption(CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+        }
+    }
+
+    private function applyCurlHttps(): void
+    {
+        $this->curlQuery->setOption(CURLOPT_SSL_VERIFYPEER, true);
         $this->curlQuery->setOption(CURLOPT_SSL_VERIFYHOST, 2);
+        if (defined('CURL_SSLVERSION_TLSv1_2')) {
+            $this->curlQuery->setOption(CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+        }
     }
 
     private function parseOptions(): void
     {
-        $this->curlQuery->setOption(CURLOPT_TIMEOUT, $this->config->getTimeout());
+        $timeout = $this->config->getTimeout();
+        $connectTimeout = $this->config->getConnectTimeout();
+        if ($timeout > 0 && $connectTimeout > $timeout) {
+            $connectTimeout = $timeout;
+        }
 
-        if ($this->config->getUsername() && $this->config->getPassword()) {
+        $this->curlQuery->setOption(CURLOPT_TIMEOUT, $timeout);
+        if (defined('CURLOPT_CONNECTTIMEOUT')) {
+            $this->curlQuery->setOption(CURLOPT_CONNECTTIMEOUT, $connectTimeout);
+        }
+
+        if ($this->config->getUsername() !== '' && $this->config->getPassword() !== '') {
             $this->curlQuery->setOption(CURLOPT_USERNAME, $this->config->getUsername());
             $this->curlQuery->setOption(CURLOPT_PASSWORD, $this->config->getPassword());
         }
 
-        if ($this->config->getReferer()) {
-            $this->curlQuery->setOption(CURLOPT_REFERER, $this->config->getReferer());
+        $referer = $this->config->getReferer();
+        if ($referer !== null && $referer !== '') {
+            $this->assertValidControlFreeValue($referer, 'Referer');
+            $this->curlQuery->setOption(CURLOPT_REFERER, $referer);
         }
 
         $this->debug();
@@ -332,40 +399,108 @@ class Request implements RequestInterface
             return;
         }
 
+        $this->closeDebugStreamHandle();
+        $debugFile = $this->config->getDebugFile();
+        $streamVerboseHandle = @fopen($debugFile, 'a');
+        if (!is_resource($streamVerboseHandle)) {
+            throw new ClientException(sprintf('Unable to open debug file "%s".', $debugFile));
+        }
+
+        $this->debugStreamHandle = $streamVerboseHandle;
         $this->curlQuery->setOption(CURLOPT_VERBOSE, true);
-        $streamVerboseHandle = fopen($this->config->getDebugFile(), 'a');
         $this->curlQuery->setOption(CURLOPT_STDERR, $streamVerboseHandle);
+    }
+
+    private function closeDebugStreamHandle(): void
+    {
+        if (is_resource($this->debugStreamHandle)) {
+            fclose($this->debugStreamHandle);
+        }
+        $this->debugStreamHandle = null;
     }
 
     private function validateMethod(string $method): void
     {
-        if (trim($method) === '') {
-            throw new InvalidArgumentException('Method must be a non-empty string.');
+        if (preg_match("/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/", $method) !== 1) {
+            throw new InvalidArgumentException('Method must be a valid non-empty HTTP token.');
         }
     }
 
-    private function getUserAgent(array $headers): string
+    private function validateUriScheme(UriInterface $uri, bool $allowEmpty): void
     {
-        $userAgent = $headers['user-agent'] ?? $headers['User-Agent'] ?? null;
+        $scheme = strtolower($uri->getScheme());
+        if ($scheme === '') {
+            if (!$allowEmpty) {
+                throw new InvalidArgumentException('Request URI must specify an http or https scheme.');
+            }
 
-        return $userAgent ?? $this->config->getUserAgent();
+            return;
+        }
+
+        if (!in_array($scheme, self::ALLOWED_SCHEMES, true)) {
+            throw new InvalidArgumentException(
+                sprintf('Unsupported URI scheme "%s". Only http and https are allowed.', $scheme)
+            );
+        }
+    }
+
+    /** @param array<string|int, mixed> $headers */
+    private function extractUserAgent(array &$headers): string
+    {
+        $userAgent = null;
+        foreach ($headers as $key => $value) {
+            if (strcasecmp((string)$key, 'user-agent') === 0) {
+                $userAgent = is_array($value)
+                    ? implode(', ', array_map('strval', $value))
+                    : (string)$value;
+                unset($headers[$key]);
+            }
+        }
+
+        $resolved = $userAgent ?? $this->config->getUserAgent();
+        $this->assertValidControlFreeValue($resolved, 'User-Agent');
+
+        return $resolved;
+    }
+
+    private function isAuthOption(mixed $value): bool
+    {
+        if (!is_array($value)) {
+            return false;
+        }
+
+        return $value === []
+            || array_key_exists('type', $value)
+            || array_key_exists('username', $value)
+            || array_key_exists('password', $value);
+    }
+
+    private function assertValidControlFreeValue(string $value, string $label): void
+    {
+        if (preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $value) === 1) {
+            throw new InvalidArgumentException(sprintf('%s contains invalid control characters.', $label));
+        }
     }
 
     private function syncHeadersToHeaderResponse(): void
     {
         $headers = $this->headers;
-        if (isset($headers['type'])) {
+        if (isset($headers['type']) && is_string($headers['type'])) {
             $newHeaders = $this->mapTypeHeader($headers['type']);
             unset($headers['type']);
             $headers = array_merge($headers, $newHeaders);
         }
 
         foreach ($headers as $key => $value) {
-            if ($key === 'auth') {
+            if ($key === 'auth' && $this->isAuthOption($value)) {
                 continue;
             }
+            $headerName = (string)$key;
+            $this->assertValidHeaderName($headerName);
             foreach ((array)$value as $val) {
-                $this->headerResponse->withHeader(new HttpField((string)$key, (string)$val));
+                $headerValue = (string)$val;
+                $this->assertValidControlFreeValue($headerValue, sprintf('Header "%s"', $headerName));
+                $this->headerResponse->withHeader(new HttpField($headerName, $headerValue));
             }
         }
 

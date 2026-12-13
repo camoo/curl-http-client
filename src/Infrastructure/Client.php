@@ -68,23 +68,32 @@ final readonly class Client implements ClientInterface
         $request = $this->normalizeRequest($request);
         $handle = $request->getRequestHandle();
 
-        $responses = $handle->execute();
-        $status = $handle->getInfo();
-        $errorNumber = $handle->getErrorNumber();
-        $error = $handle->getErrorMessage();
-        $handle->close();
-
-        if (empty($responses)) {
-            throw new ClientException($error);
+        try {
+            $responses = $handle->execute();
+            $status = $handle->getInfo();
+            $errorNumber = $handle->getErrorNumber();
+            $error = $handle->getErrorMessage();
+        } finally {
+            $handle->close();
         }
 
-        $headers = substr($responses, 0, $status['header_size']);
+        if ($errorNumber !== 0) {
+            throw new ClientException($error !== '' ? $error : sprintf('cURL error (%d).', $errorNumber), $errorNumber);
+        }
+
+        if (!is_string($responses) || $responses === '') {
+            throw new ClientException($error !== '' ? $error : 'Empty response received from cURL.');
+        }
+
+        if (!is_array($status) || !isset($status['http_code'])) {
+            throw new ClientException($error !== '' ? $error : 'Unable to determine HTTP response metadata.');
+        }
+
+        $headerSize = max(0, (int)($status['header_size'] ?? 0));
+        $headers = substr($responses, 0, $headerSize);
         $headerResponse = new HeaderResponse($headers);
-        $body = substr($responses, $status['header_size']);
+        $body = substr($responses, $headerSize);
 
-        if ($errorNumber !== 0 || !isset($status['http_code'])) {
-            throw new ClientException($error);
-        }
         return (new Response($headerResponse, new Stream($body)))
             ->withStatus((int)$status['http_code'], $headerResponse->getHeaderEntity()->getMessage());
     }
