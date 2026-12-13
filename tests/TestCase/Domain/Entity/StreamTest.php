@@ -7,6 +7,7 @@ namespace Camoo\Http\Curl\Test\TestCase\Domain\Entity;
 use Camoo\Http\Curl\Domain\Entity\Stream;
 use Camoo\Http\Curl\Domain\Exception\StreamException;
 use Camoo\Http\Curl\Domain\Exception\StreamInvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\StreamInterface;
 
@@ -141,9 +142,7 @@ class StreamTest extends TestCase
         $this->assertFalse($stream->isSeekable());
     }
 
-    /**
-     * @dataProvider modeProvider
-     */
+    #[DataProvider('modeProvider')]
     public function testReadableAndWritableModes(string $mode, bool $expectedReadable, bool $expectedWritable): void
     {
         $tempFile = tempnam(sys_get_temp_dir(), 'stream_test_');
@@ -159,7 +158,7 @@ class StreamTest extends TestCase
         }
     }
 
-    public function modeProvider(): array
+    public static function modeProvider(): array
     {
         return [
             ['r', true, false],

@@ -169,4 +169,47 @@ class ConfigurationTest extends TestCase
         $newConfiguration = $configuration->setUnrestrictedAuth(true);
         $this->assertTrue($newConfiguration->getUnrestrictedAuth());
     }
+
+    public function testGetAndSetConnectTimeout(): void
+    {
+        $configuration = new Configuration();
+        $this->assertSame(10, $configuration->getConnectTimeout());
+        $configuration->setConnectTimeout(5);
+        $this->assertSame(5, $configuration->getConnectTimeout());
+    }
+
+    public function testRejectsNegativeMaxRedirects(): void
+    {
+        $this->expectException(\Camoo\Http\Curl\Domain\Exception\InvalidArgumentException::class);
+        (new Configuration())->setMaxRedirects(-1);
+    }
+
+    public function testRejectsNegativeTimeout(): void
+    {
+        $this->expectException(\Camoo\Http\Curl\Domain\Exception\InvalidArgumentException::class);
+        (new Configuration())->setTimeout(-5);
+    }
+
+    public function testRejectsCrlfInUserAgent(): void
+    {
+        $this->expectException(\Camoo\Http\Curl\Domain\Exception\InvalidArgumentException::class);
+        (new Configuration())->setUserAgent("Agent\r\nX-Injected: 1");
+    }
+
+    public function testRejectsNullByteInDebugFile(): void
+    {
+        $this->expectException(\Camoo\Http\Curl\Domain\Exception\InvalidArgumentException::class);
+        (new Configuration())->setDebugFile("/tmp/debug.log\0.txt");
+    }
+
+    public function testDebugInfoRedactsPassword(): void
+    {
+        $configuration = (new Configuration())
+            ->setUsername('alice')
+            ->setPassword('super-secret');
+
+        $debugInfo = $configuration->__debugInfo();
+        $this->assertSame('alice', $debugInfo['username']);
+        $this->assertSame('***', $debugInfo['password']);
+    }
 }

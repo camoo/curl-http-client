@@ -4,9 +4,14 @@ declare(strict_types=1);
 
 namespace Camoo\Http\Curl\Domain\Entity;
 
+use Camoo\Http\Curl\Domain\Exception\InvalidArgumentException;
+use SensitiveParameter;
+
 final class Configuration
 {
     private const DEFAULT_TIMEOUT = 30;
+
+    private const DEFAULT_CONNECT_TIMEOUT = 10;
 
     private const USER_AGENT = 'Camoo/Curl/Http/1.0 (+https://www.camoo.hosting)';
 
@@ -20,6 +25,7 @@ final class Configuration
     public function __construct(
         private int $timeout = self::DEFAULT_TIMEOUT,
         private string $username = '',
+        #[SensitiveParameter]
         private string $password = '',
         private ?string $referer = null,
         private string $userAgent = self::USER_AGENT,
@@ -28,8 +34,36 @@ final class Configuration
         private bool $followRedirects = true,
         private int $maxRedirects = 10,
         private bool $unrestrictedAuth = false,
+        private int $connectTimeout = self::DEFAULT_CONNECT_TIMEOUT,
     ) {
+        $this->assertNonNegative($timeout, 'Timeout');
+        $this->assertNonNegative($maxRedirects, 'Max redirects');
+        $this->assertNonNegative($connectTimeout, 'Connect timeout');
+        $this->assertValidHeaderOption($userAgent, 'User-Agent');
+        if ($referer !== null) {
+            $this->assertValidHeaderOption($referer, 'Referer');
+        }
+        $this->assertValidDebugFile($debugFile);
         $this->tempFolderPath = sys_get_temp_dir();
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return [
+            'timeout' => $this->timeout,
+            'connectTimeout' => $this->connectTimeout,
+            'username' => $this->username,
+            'password' => $this->password === '' ? '' : '***',
+            'referer' => $this->referer,
+            'userAgent' => $this->userAgent,
+            'debug' => $this->debug,
+            'debugFile' => $this->debugFile,
+            'followRedirects' => $this->followRedirects,
+            'maxRedirects' => $this->maxRedirects,
+            'unrestrictedAuth' => $this->unrestrictedAuth,
+            'tempFolderPath' => $this->tempFolderPath,
+        ];
     }
 
     public function getFollowRedirects(): bool
@@ -51,6 +85,7 @@ final class Configuration
 
     public function setMaxRedirects(int $maxRedirects): self
     {
+        $this->assertNonNegative($maxRedirects, 'Max redirects');
         $this->maxRedirects = $maxRedirects;
 
         return $this;
@@ -75,7 +110,21 @@ final class Configuration
 
     public function setTimeout(int $timeout): self
     {
+        $this->assertNonNegative($timeout, 'Timeout');
         $this->timeout = $timeout;
+
+        return $this;
+    }
+
+    public function getConnectTimeout(): int
+    {
+        return $this->connectTimeout;
+    }
+
+    public function setConnectTimeout(int $connectTimeout): self
+    {
+        $this->assertNonNegative($connectTimeout, 'Connect timeout');
+        $this->connectTimeout = $connectTimeout;
 
         return $this;
     }
@@ -111,7 +160,7 @@ final class Configuration
      *
      * @return $this
      */
-    public function setPassword(string $password): self
+    public function setPassword(#[SensitiveParameter] string $password): self
     {
         $this->password = $password;
 
@@ -137,6 +186,7 @@ final class Configuration
      */
     public function setReferer(string $host): self
     {
+        $this->assertValidHeaderOption($host, 'Referer');
         $this->referer = $host;
 
         return $this;
@@ -161,6 +211,7 @@ final class Configuration
      */
     public function setUserAgent(string $userAgent): self
     {
+        $this->assertValidHeaderOption($userAgent, 'User-Agent');
         $this->userAgent = $userAgent;
 
         return $this;
@@ -205,6 +256,7 @@ final class Configuration
      */
     public function setDebugFile(string $debugFile): self
     {
+        $this->assertValidDebugFile($debugFile);
         $this->debugFile = $debugFile;
 
         return $this;
@@ -272,5 +324,26 @@ final class Configuration
         $report .= '    PHP Version: ' . PHP_VERSION . PHP_EOL;
 
         return $report . ('    Temp Folder Path: ' . self::create()->getTempFolderPath() . PHP_EOL);
+    }
+
+    private function assertNonNegative(int $value, string $name): void
+    {
+        if ($value < 0) {
+            throw new InvalidArgumentException(sprintf('%s must be greater than or equal to 0.', $name));
+        }
+    }
+
+    private function assertValidHeaderOption(string $value, string $name): void
+    {
+        if (preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $value) === 1) {
+            throw new InvalidArgumentException(sprintf('%s contains invalid control characters.', $name));
+        }
+    }
+
+    private function assertValidDebugFile(string $debugFile): void
+    {
+        if (trim($debugFile) === '' || str_contains($debugFile, "\0")) {
+            throw new InvalidArgumentException('Debug file path must be a non-empty string without null bytes.');
+        }
     }
 }

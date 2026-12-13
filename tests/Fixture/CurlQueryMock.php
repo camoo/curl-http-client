@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Camoo\Http\Curl\Test\Fixture;
 
 use Camoo\Http\Curl\Application\Query\CurlQueryInterface;
+use PHPUnit\Framework\MockObject\MockBuilder;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -25,7 +26,7 @@ final class CurlQueryMock
 
     public function getMock(): CurlQueryInterface|MockObject
     {
-        return $this->testCase->getMockBuilder(CurlQueryInterface::class)
+        return (new MockBuilder($this->testCase, CurlQueryInterface::class))
             ->onlyMethods([
                 'execute',
                 'getInfo',

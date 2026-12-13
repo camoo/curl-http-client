@@ -6,6 +6,7 @@ namespace Camoo\Http\Curl\Domain\Trait;
 
 use BFunky\HttpParser\Entity\HttpField;
 use Camoo\Http\Curl\Domain\Entity\Stream;
+use Camoo\Http\Curl\Domain\Exception\InvalidArgumentException;
 use Camoo\Http\Curl\Domain\Header\HeaderResponseInterface;
 use Camoo\Http\Curl\Infrastructure\HeaderResponse;
 use Psr\Http\Message\StreamInterface;
@@ -30,6 +31,10 @@ trait MessageTrait
 
     public function withProtocolVersion(string $version): self
     {
+        if (preg_match('/^\d+(?:\.\d+)?$/', $version) !== 1) {
+            throw new InvalidArgumentException(sprintf('Invalid HTTP protocol version "%s".', $version));
+        }
+
         $new = clone $this;
         $new->headerResponse ??= new HeaderResponse('');
         $new->headerResponse->getHeaderEntity()->setProtocol($version);
@@ -85,15 +90,17 @@ trait MessageTrait
 
     public function withHeader(string $name, $value): self
     {
+        $this->assertValidHeaderName($name);
+        $values = $this->normalizeHeaderValues($value);
+
         $new = clone $this;
         $new->headerResponse ??= new HeaderResponse('');
         if ($new->headerResponse->exists($name)) {
             $new->headerResponse->remove($name);
         }
 
-        $values = is_array($value) ? $value : [$value];
         foreach ($values as $val) {
-            $field = new HttpField($name, (string)$val);
+            $field = new HttpField($name, $val);
             $new->headerResponse->withHeader($field);
         }
 
@@ -103,7 +110,7 @@ trait MessageTrait
                     unset($new->headers[$k]);
                 }
             }
-            $new->headers[$name] = is_array($value) ? implode(', ', $value) : (string)$value;
+            $new->headers[$name] = implode(', ', $values);
         }
 
         return $new;
@@ -111,11 +118,13 @@ trait MessageTrait
 
     public function withAddedHeader(string $name, $value): self
     {
+        $this->assertValidHeaderName($name);
+        $values = $this->normalizeHeaderValues($value);
+
         $new = clone $this;
         $new->headerResponse ??= new HeaderResponse('');
-        $values = is_array($value) ? $value : [$value];
         foreach ($values as $val) {
-            $field = new HttpField($name, (string)$val);
+            $field = new HttpField($name, $val);
             $new->headerResponse->withHeader($field);
         }
 
@@ -129,7 +138,7 @@ trait MessageTrait
                     break;
                 }
             }
-            $addedStr = is_array($value) ? implode(', ', $value) : (string)$value;
+            $addedStr = implode(', ', $values);
             $existingStr = is_array($existing) ? implode(', ', $existing) : (string)$existing;
             $new->headers[$existingKey] = $existing !== null ? $existingStr . ', ' . $addedStr : $addedStr;
         }
@@ -173,5 +182,38 @@ trait MessageTrait
         }
 
         return $new;
+    }
+
+    private function assertValidHeaderName(string $name): void
+    {
+        if (preg_match("/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/", $name) !== 1) {
+            throw new InvalidArgumentException(sprintf('Invalid HTTP header name "%s".', $name));
+        }
+    }
+
+    /**
+     * @param mixed $value
+     * @return list<string>
+     */
+    private function normalizeHeaderValues(mixed $value): array
+    {
+        $rawValues = is_array($value) ? $value : [$value];
+        if ($rawValues === []) {
+            throw new InvalidArgumentException('Header value cannot be an empty array.');
+        }
+
+        $normalized = [];
+        foreach ($rawValues as $item) {
+            if (!is_string($item) && !is_numeric($item)) {
+                throw new InvalidArgumentException('Header values must be strings or numeric scalars.');
+            }
+            $stringValue = (string)$item;
+            if (preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $stringValue) === 1) {
+                throw new InvalidArgumentException('Header value contains invalid control characters.');
+            }
+            $normalized[] = $stringValue;
+        }
+
+        return $normalized;
     }
 }

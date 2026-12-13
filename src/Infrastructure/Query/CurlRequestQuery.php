@@ -30,7 +30,7 @@ final class CurlRequestQuery implements CurlQueryInterface
             return false;
         }
 
-        return curl_multi_getcontent($this->handle);
+        return curl_multi_getcontent($this->handle) ?? false;
     }
 
     public function getRawHandle(): mixed

@@ -112,4 +112,23 @@ class ResponseTest extends TestCase
         $this->assertNotSame($response, $withProtocol);
         $this->assertSame('2.0', $withProtocol->getProtocolVersion());
     }
+
+    public function testWithStatusRejectsOutOfRangeCode(): void
+    {
+        $this->expectException(\Camoo\Http\Curl\Domain\Exception\InvalidArgumentException::class);
+        (new Response())->withStatus(99);
+    }
+
+    public function testWithStatusRejectsCrlfInReasonPhrase(): void
+    {
+        $this->expectException(\Camoo\Http\Curl\Domain\Exception\InvalidArgumentException::class);
+        (new Response())->withStatus(200, "OK\r\nX-Injected: 1");
+    }
+
+    public function testGetJsonRejectsScalarPayload(): void
+    {
+        $this->expectException(JsonResponseException::class);
+        $response = (new Response())->withStatus(200)->withBody(new Stream('"just a string"'));
+        $response->getJson();
+    }
 }

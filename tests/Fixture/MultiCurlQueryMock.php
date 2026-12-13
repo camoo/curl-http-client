@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Camoo\Http\Curl\Test\Fixture;
 
 use Camoo\Http\Curl\Application\Query\MultiCurlQueryInterface;
+use PHPUnit\Framework\MockObject\MockBuilder;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -21,7 +22,7 @@ final class MultiCurlQueryMock
 
     public function getMock(): MultiCurlQueryInterface|MockObject
     {
-        return $this->testCase->getMockBuilder(MultiCurlQueryInterface::class)
+        return (new MockBuilder($this->testCase, MultiCurlQueryInterface::class))
             ->onlyMethods([
                 'addHandle',
                 'removeHandle',

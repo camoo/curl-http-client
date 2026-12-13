@@ -15,6 +15,7 @@ use Camoo\Http\Curl\Domain\Header\HeaderResponseInterface;
 use Camoo\Http\Curl\Domain\Request\RequestInterface;
 use Camoo\Http\Curl\Infrastructure\Request;
 use Camoo\Http\Curl\Test\Fixture\CustomHeaderResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UriInterface;
@@ -613,5 +614,169 @@ class RequestTest extends TestCase
         $request->getRequestHandle();
         $this->assertArrayHasKey(CURLOPT_POSTFIELDS, $optionsSet);
         $this->assertSame('0', $optionsSet[CURLOPT_POSTFIELDS]);
+    }
+
+    #[DataProvider('disallowedSchemeProvider')]
+    public function testRejectsDisallowedUriSchemes(string $uri): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        new Request(Configuration::create(), $uri, [], [], 'GET');
+    }
+
+    public static function disallowedSchemeProvider(): array
+    {
+        return [
+            'file' => ['file:///etc/passwd'],
+            'gopher' => ['gopher://127.0.0.1:6379/_INFO'],
+            'ftp' => ['ftp://example.com/file'],
+            'dict' => ['dict://127.0.0.1:11211/stat'],
+        ];
+    }
+
+    public function testWithUriRejectsDisallowedScheme(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->request->withUri(new Uri('file:///etc/passwd'));
+    }
+
+    public function testEnforcesHttpProtocolsAndTlsUnconditionally(): void
+    {
+        $optionsSet = [];
+        $curlQuery = $this->createMock(CurlQueryInterface::class);
+        $curlQuery->method('setOption')->willReturnCallback(function (int $opt, mixed $val) use (&$optionsSet): bool {
+            $optionsSet[$opt] = $val;
+
+            return true;
+        });
+
+        $config = (new Configuration())->setTimeout(25)->setConnectTimeout(7);
+        $request = new Request($config, 'http://example.com', [], [], 'GET', null, null, $curlQuery);
+        $request->getRequestHandle();
+
+        if (defined('CURLOPT_PROTOCOLS_STR')) {
+            $this->assertSame('http,https', $optionsSet[(int)constant('CURLOPT_PROTOCOLS_STR')]);
+        } elseif (defined('CURLOPT_PROTOCOLS')) {
+            $this->assertSame(CURLPROTO_HTTP | CURLPROTO_HTTPS, $optionsSet[CURLOPT_PROTOCOLS]);
+        }
+
+        if (defined('CURLOPT_REDIR_PROTOCOLS_STR')) {
+            $this->assertSame('http,https', $optionsSet[(int)constant('CURLOPT_REDIR_PROTOCOLS_STR')]);
+        } elseif (defined('CURLOPT_REDIR_PROTOCOLS')) {
+            $this->assertSame(CURLPROTO_HTTP | CURLPROTO_HTTPS, $optionsSet[CURLOPT_REDIR_PROTOCOLS]);
+        }
+
+        $this->assertTrue($optionsSet[CURLOPT_SSL_VERIFYPEER]);
+        $this->assertSame(2, $optionsSet[CURLOPT_SSL_VERIFYHOST]);
+        if (defined('CURL_SSLVERSION_TLSv1_2')) {
+            $this->assertSame(CURL_SSLVERSION_TLSv1_2, $optionsSet[CURLOPT_SSLVERSION]);
+        }
+        if (defined('CURLOPT_CONNECTTIMEOUT')) {
+            $this->assertSame(7, $optionsSet[CURLOPT_CONNECTTIMEOUT]);
+        }
+    }
+
+    public function testRejectsCrlfInMethod(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        new Request(Configuration::create(), 'http://localhost', [], [], "GET /admin HTTP/1.1\r\nHost: evil");
+    }
+
+    public function testRejectsCrlfInHeaderValue(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->request->withHeader('X-Custom', "value\r\nX-Injected: evil");
+    }
+
+    public function testRejectsInvalidHeaderName(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->request->withHeader("X-Bad\r\nName", 'value');
+    }
+
+    public function testRejectsControlCharacterInRequestTarget(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->request->withRequestTarget("/path\0evil");
+    }
+
+    public function testRejectsInvalidProtocolVersion(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->request->withProtocolVersion("1.1\r\nX-Evil: 1");
+    }
+
+    public function testRejectsColonInAuthUsername(): void
+    {
+        $curlQuery = $this->createMock(CurlQueryInterface::class);
+        $request = new Request(
+            Configuration::create(),
+            'http://localhost',
+            ['auth' => ['type' => 'basic', 'username' => 'user:injected', 'password' => 'pass']],
+            [],
+            'GET',
+            null,
+            null,
+            $curlQuery
+        );
+
+        $this->expectException(InvalidArgumentException::class);
+        $request->getRequestHandle();
+    }
+
+    public function testCaseInsensitiveArrayUserAgentHeader(): void
+    {
+        $optionsSet = [];
+        $curlQuery = $this->createMock(CurlQueryInterface::class);
+        $curlQuery->method('setOption')->willReturnCallback(function (int $opt, mixed $val) use (&$optionsSet): bool {
+            $optionsSet[$opt] = $val;
+
+            return true;
+        });
+
+        $request = new Request(
+            Configuration::create(),
+            'https://example.com',
+            ['USER-AGENT' => ['Psr7Agent/1.0']],
+            [],
+            'GET',
+            null,
+            null,
+            $curlQuery
+        );
+        $request->getRequestHandle();
+
+        $this->assertSame('Psr7Agent/1.0', $optionsSet[CURLOPT_USERAGENT]);
+        $this->assertArrayNotHasKey(CURLOPT_HTTPHEADER, $optionsSet);
+    }
+
+    public function testInvalidDebugFileThrowsClientException(): void
+    {
+        $curlQuery = $this->createMock(CurlQueryInterface::class);
+        $config = (new Configuration())
+            ->setDebug(true)
+            ->setDebugFile('/non-existent-directory-camoo-test/debug.log');
+
+        $request = new Request($config, 'https://example.com', [], [], 'GET', null, null, $curlQuery);
+
+        $this->expectException(\Camoo\Http\Curl\Infrastructure\Exception\ClientException::class);
+        $request->getRequestHandle();
+    }
+
+    public function testUnencodableJsonPayloadThrowsClientException(): void
+    {
+        $curlQuery = $this->createMock(CurlQueryInterface::class);
+        $request = new Request(
+            Configuration::create(),
+            'https://example.com',
+            ['Content-Type' => 'application/json'],
+            ['invalid' => "\xB1\x31"],
+            'POST',
+            null,
+            null,
+            $curlQuery
+        );
+
+        $this->expectException(\Camoo\Http\Curl\Infrastructure\Exception\ClientException::class);
+        $request->getRequestHandle();
     }
 }
